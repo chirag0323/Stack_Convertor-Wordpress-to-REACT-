@@ -1,15 +1,24 @@
-import express from 'express';
 import cors from 'cors';
-import { chromium } from 'playwright';
-import archiver from 'archiver';
-import { randomUUID } from 'node:crypto';
+import express from 'express';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import fs from 'node:fs/promises';
+import api from './routes.js';
 
-const app=express(),PORT=process.env.PORT||3001,jobs=new Map();app.use(cors());app.use(express.json({limit:'30mb'}));
-function parsePublicUrl(raw){let u;try{u=new URL(raw)}catch{throw Error('Enter a valid website URL.')}if(!['http:','https:'].includes(u.protocol))throw Error('Only HTTP or HTTPS URLs are supported.');if(['localhost','127.0.0.1','0.0.0.0'].includes(u.hostname)||/^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(u.hostname))throw Error('Private or local URLs cannot be crawled.');return u}
-app.post('/api/crawl',async(req,res)=>{let origin;try{origin=parsePublicUrl(req.body?.url)}catch(e){return res.status(400).json({error:e.message})}const id=randomUUID(),job={id,url:origin.href,status:'crawling',pages:[],error:null};jobs.set(id,job);res.status(202).json({id});let browser;try{browser=await chromium.launch({headless:true});const page=await browser.newPage({viewport:{width:1440,height:900}}),queue=[origin.href],visited=new Set();while(queue.length&&visited.size<12){const url=queue.shift();if(visited.has(url))continue;visited.add(url);try{await page.goto(url,{waitUntil:'domcontentloaded',timeout:25000});await page.waitForTimeout(700);const data=await page.evaluate(()=>{const doc=document.documentElement.cloneNode(true);doc.querySelectorAll('script,noscript').forEach(n=>n.remove());let base=doc.querySelector('head base');if(!base){base=document.createElement('base');doc.querySelector('head')?.prepend(base)}base.href=location.href;const scrollFix=document.createElement('style');scrollFix.textContent="html,body{height:auto!important;min-height:100%!important;overflow-x:hidden!important;overflow-y:auto!important;touch-action:auto!important}html.fp-enabled,body.fp-enabled,.fp-enabled body{height:auto!important;overflow:auto!important;touch-action:auto!important}#fullpage{height:auto!important;transform:none!important}.fp-section{position:relative!important;height:auto!important;min-height:100vh!important;transform:none!important}.fp-tableCell{display:table-cell!important;height:100vh!important;vertical-align:middle!important}.fp-scrollable{height:auto!important;overflow:visible!important}.fp-scroller{transform:none!important;transition:none!important}";doc.querySelector('head')?.append(scrollFix);return{title:document.title,description:document.querySelector('meta[name="description"]')?.content||'',html:'<!doctype html>\n'+doc.outerHTML,css:Array.from(document.querySelectorAll('link[rel="stylesheet"]'),l=>l.href),links:Array.from(document.querySelectorAll('a[href]'),a=>a.href)}});data.screenshot=await page.screenshot({type:'jpeg',quality:60,fullPage:true}).then(b=>`data:image/jpeg;base64,${b.toString('base64')}`);for(const href of data.links){try{const u=new URL(href);if(u.origin===origin.origin&&!visited.has(u.href)&&!queue.includes(u.href)&&!u.hash&&!/\.(pdf|zip|png|jpe?g|gif|webp)$/i.test(u.pathname))queue.push(u.href)}catch{}}delete data.links;job.pages.push({url,...data})}catch(e){job.pages.push({url,title:new URL(url).pathname,error:e.message,html:'',css:[]})}}job.status=job.pages.some(p=>p.html)?'complete':'failed';if(job.status==='failed')job.error='The site could not be read. Check the URL and try again.'}catch(e){job.status='failed';job.error=e.message}finally{await browser?.close().catch(()=>{})}});
-app.get('/api/jobs/:id',(req,res)=>{const j=jobs.get(req.params.id);if(!j)return res.status(404).json({error:'Project not found.'});if(j.status==='crawling')return res.json({id:j.id,status:j.status,pagesFound:j.pages.length});res.json({...j,pages:j.pages.map(({screenshot,...page})=>page)})});
-app.post('/api/export',(req,res)=>{const{name='converted-site',files={}}=req.body||{};res.attachment(`${String(name).replace(/[^a-z0-9-_]/gi,'-').slice(0,50)}.zip`);const zip=archiver('zip',{zlib:{level:8}});zip.on('error',e=>res.destroy(e));zip.pipe(res);for(const[file,content]of Object.entries(files))if(typeof content==='string'&&!file.includes('..')&&!path.isAbsolute(file))zip.append(content,{name:file});zip.finalize()});
-const root=path.dirname(fileURLToPath(import.meta.url)),dist=path.join(root,'..','dist');try{await fs.access(dist);app.use(express.static(dist));app.get('*',(_req,res)=>res.sendFile(path.join(dist,'index.html')))}catch{}app.listen(PORT,()=>console.log(`Stack converter API running on http://localhost:${PORT}`));
+const app = express();
+const port = process.env.PORT || 3001;
+const dist = fileURLToPath(new URL('../dist', import.meta.url));
+
+app.use(cors());
+app.use(express.json({ limit: '30mb' }));
+app.use('/api', api);
+
+try {
+  await fs.access(dist);
+  app.use(express.static(dist));
+  app.get('*', (_request, response) => response.sendFile(path.join(dist, 'index.html')));
+} catch {
+  // Vite serves the frontend in development.
+}
+
+app.listen(port, () => console.log(`Stack converter API running on http://localhost:${port}`));
